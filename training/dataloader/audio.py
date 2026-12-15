@@ -22,7 +22,7 @@ from pocket_tts.data.audio_utils import convert_audio
 
 logger = logging.getLogger(__name__)
 
-_PQ_CACHE_MAX = 24
+_PQ_CACHE_MAX = 8
 _PQ_CACHE: OrderedDict[str, list[bytes]] = OrderedDict()
 _PQ_CACHE_LOCK = threading.Lock()
 _PQ_LOAD_LOCKS: dict[str, threading.Lock] = {}

@@ -4,7 +4,7 @@ import logging
 import multiprocessing
 import os
 import time
-from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
@@ -175,7 +175,13 @@ def _pending_chunks(
     # similar lengths avoids spending encode FLOPs on padding. Latents files
     # are named by manifest index, so encode order is free. Workers take
     # strided chunks, so several GPUs can encode one manifest concurrently.
-    order = sorted(range(len(lines)), key=lambda i: json.loads(lines[i])["duration"])
+    def _order_key(i: int) -> tuple[str, float]:
+        d = json.loads(lines[i])
+        p = d.get("path", "")
+        shard = p.rsplit("#", 1)[0] if p.startswith("parquet://") else ""
+        return (shard, round(float(d["duration"]), 1))
+
+    order = sorted(range(len(lines)), key=_order_key)
     pending = []
     for n, chunk_start in enumerate(range(0, len(order), batch_size)):
         if n % num_workers != worker:
@@ -276,10 +282,16 @@ def precompute_manifest(
     mimi_hash = mimi_encode_hash(mimi)
     tag = mimi_hash[:8]
     (manifest.parent / "latents" / tag).mkdir(parents=True, exist_ok=True)
-    decode_workers = decode_workers or default_decode_workers()
-    pool = ProcessPoolExecutor(
-        max_workers=decode_workers, mp_context=multiprocessing.get_context("spawn")
-    )
+    is_parquet = bool(lines) and json.loads(lines[0]).get("path", "").startswith("parquet://")
+    if is_parquet:
+        n_thr = min(16, decode_workers or 16)
+        pool = ThreadPoolExecutor(max_workers=n_thr)
+        decode_workers = n_thr
+    else:
+        decode_workers = decode_workers or default_decode_workers()
+        pool = ProcessPoolExecutor(
+            max_workers=decode_workers, mp_context=multiprocessing.get_context("spawn")
+        )
     if worker == 0:
         stitch_frames, floor = _calibrate(pool, lines, mimi, batch_size, device)
         logger.info(f"{manifest.name}: stitch_frames={stitch_frames} (noise floor {floor:.1e})")
