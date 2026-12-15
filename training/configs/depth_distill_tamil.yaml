@@ -1,0 +1,37 @@
+# Stage 2: Distill 24-layer Tamil teacher into fast 6-layer student with baked-in CFG (2.0).
+model_config: pocket_tts/config/tamil.yaml
+start_from_pretrained: false
+distill_cfg_coef: 2.0
+distill_teacher_config: pocket_tts/config/tamil_24l.yaml
+distill_teacher_weights: runs/scratch_tamil/checkpoint_00400000.pt
+
+data:
+  train_jsonl: data/train_aligned.jsonl
+  valid_jsonl: data/valid_aligned.jsonl
+
+flow:
+  type: lsd
+  kwargs: {}
+
+text_dropout: 0.0
+voice_dropout: 0.0
+
+optim:
+  lr: 4e-4
+  schedule: cosine
+  warmup_steps: 1000
+
+run_dir: runs/depth_distill_tamil
+batch_size: 64
+grad_accum_steps: 1
+max_steps: 200000
+ema_decay: 0.9999
+log_freq: 50
+valid_freq: 2500
+ckpt_freq: 2500
+num_ckpt_keep: 5
+sample_freq: 5000
+sample_sentences:
+  - "வணக்கம், இன்று நாம் தமிழ் மொழியின் அழகையும் வளத்தையும் பற்றி பேசப்போகிறோம்."
+  - "காலையில் எழுந்தவுடன் சுத்தமான காற்றை சுவாசிப்பது உடலுக்கு மிகவும் நல்லது."
+  - "புதிய தொழில்நுட்பங்களை கற்றுக்கொள்வது நமது எதிர்காலத்திற்கு மிகவும் பயனுள்ளதாக இருக்கும்."

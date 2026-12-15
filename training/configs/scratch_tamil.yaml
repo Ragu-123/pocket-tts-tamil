@@ -1,0 +1,41 @@
+# Stage 1: Train 24-layer Tamil teacher from scratch (released Mimi codec + Tamil SentencePiece, fresh FlowLM).
+# Override data.train_jsonl, data.valid_jsonl, run_dir, and tokenizer_path via CLI `--override` if needed.
+model_config: pocket_tts/config/tamil_24l.yaml
+start_from_pretrained: false
+
+data:
+  train_jsonl: data/train_aligned.jsonl
+  valid_jsonl: data/valid_aligned.jsonl
+  max_duration_sec: 30.0
+  max_voice_prompt_sec: 5.0
+
+flow:
+  type: lsd
+  kwargs: {}
+
+flow_batch_multiplier: 4
+eos_loss_weight: 0.1
+text_dropout: 0.2
+voice_dropout: 0.2
+
+optim:
+  lr: 2e-4
+  schedule: cosine
+  warmup_steps: 1000
+
+run_dir: runs/scratch_tamil
+batch_size: 64
+grad_accum_steps: 1
+max_steps: 400000
+stats_ema_steps: 1000
+ema_decay: 0.999
+log_freq: 50
+valid_freq: 2500
+ckpt_freq: 2500
+num_ckpt_keep: 3
+sample_cfg_coef: 2.0
+sample_freq: 5000
+sample_sentences:
+  - "வணக்கம், இன்று நாம் தமிழ் மொழியின் அழகையும் வளத்தையும் பற்றி பேசப்போகிறோம்."
+  - "காலையில் எழுந்தவுடன் சுத்தமான காற்றை சுவாசிப்பது உடலுக்கு மிகவும் நல்லது."
+  - "புதிய தொழில்நுட்பங்களை கற்றுக்கொள்வது நமது எதிர்காலத்திற்கு மிகவும் பயனுள்ளதாக இருக்கும்."

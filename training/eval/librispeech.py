@@ -139,7 +139,27 @@ def load_16k(path: str, device: torch.device) -> torch.Tensor:
 def build_transcriber(
     asr_name: str, device: torch.device
 ) -> Callable[[list[npt.NDArray[Any]]], list[str]]:
-    """Granite is a chat-prompted speech-seq2seq model; whisper is a pipeline."""
+    """Granite is a chat-prompted speech-seq2seq model; indic-transcribe uses NeMo; whisper is a pipeline."""
+    if asr_name.startswith("indic-transcribe:"):
+        from training.reward.indic_transcribe_wer import load_indic_transcribe_model
+
+        asr_model = load_indic_transcribe_model(asr_name.removeprefix("indic-transcribe:"), device)
+
+        def transcribe(wavs: list[npt.NDArray[Any]]) -> list[str]:
+            with torch.inference_mode():
+                hyps = asr_model.transcribe(
+                    wavs,
+                    source_lang="ta",
+                    target_lang="ta",
+                    pnc="yes",
+                    batch_size=min(32, len(wavs)),
+                    num_workers=0,
+                    verbose=False,
+                )
+            return [h.text if hasattr(h, "text") else str(h) for h in hyps]
+
+        return transcribe
+
     if "granite" in asr_name:
         from transformers import AutoModelForSpeechSeq2Seq, AutoProcessor
 
@@ -278,7 +298,12 @@ def score_items(
     # difference between two evals is a real difference and not noise.
     torch.manual_seed(args.seed)
 
-    normalize = EnglishTextNormalizer()
+    if args.asr.startswith("indic-transcribe:"):
+        from training.reward.indic_transcribe_wer import normalize_tamil_for_wer
+
+        normalize = normalize_tamil_for_wer
+    else:
+        normalize = EnglishTextNormalizer()
     transcribe = build_transcriber(args.asr, device)
 
     spk = None

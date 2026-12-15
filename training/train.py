@@ -225,7 +225,12 @@ def main(config_path: str):
     rl = None
     if args.rl.enabled:
         # Any other reward (audio, text) -> one number per rollout can go here.
-        reward = WhisperWER(args.rl.asr, mimi.sample_rate, device)
+        if args.rl.asr.startswith("indic-transcribe:"):
+            from training.reward.indic_transcribe_wer import IndicTranscribeWER
+
+            reward = IndicTranscribeWER(args.rl.asr, mimi.sample_rate, device)
+        else:
+            reward = WhisperWER(args.rl.asr, mimi.sample_rate, device)
         rl = GaussianZRL(args.rl, mimi, tokenize, reward)
     model.train()
     # scancel sends SIGTERM 30s (KillWait) before SIGKILL; finish the step and
