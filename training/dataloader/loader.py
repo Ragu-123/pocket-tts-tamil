@@ -354,11 +354,25 @@ class DataLoader:
                 "data.num_bucket_batches (1 disables length bucketing), data.loader_procs or "
                 "batch_size, use fewer ranks, or point at a larger manifest."
             )
+        is_parquet = len(self.entries) > 0 and self.get_entry(0).path.startswith("parquet://")
         while True:
             yielded = 0
-            order = list(range(len(self.entries)))
-            if self.shuffle:
-                self.rng.shuffle(order)
+            if self.shuffle and is_parquet:
+                # Windowed shuffle keeps ~16 interleaved shards hot in audio.py's 24-shard RAM cache
+                win = 16000
+                blocks = [
+                    list(range(s, min(s + win, len(self.entries))))
+                    for s in range(0, len(self.entries), win)
+                ]
+                self.rng.shuffle(blocks)
+                order = []
+                for blk in blocks:
+                    self.rng.shuffle(blk)
+                    order.extend(blk)
+            else:
+                order = list(range(len(self.entries)))
+                if self.shuffle:
+                    self.rng.shuffle(order)
             samples = []
             for chunk_start in range(0, len(order), self.batch_size):
                 chunk = order[chunk_start : chunk_start + self.batch_size]

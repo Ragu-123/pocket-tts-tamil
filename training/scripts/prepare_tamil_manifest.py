@@ -57,8 +57,8 @@ def _index_audio_shards(audio_roots: list[str]) -> dict[str, dict[str, str]]:
     return {"by_pair": by_pair, "by_name": by_name}
 
 
-def _process_shard(args: tuple[str, dict, Path, set[str], set[str], float, float]) -> tuple[list[dict], dict]:
-    aligned_pq, audio_idx, audio_dir, excl_chunks, excl_items, min_score, min_snr = args
+def _process_shard(args: tuple[str, dict, Path, set[str], set[str], float, float, bool]) -> tuple[list[dict], dict]:
+    aligned_pq, audio_idx, audio_dir, excl_chunks, excl_items, min_score, min_snr, write_flac = args
     stats = {"total": 0, "kept": 0, "drop_excl": 0, "drop_score": 0, "drop_cut": 0, "drop_no_audio": 0}
 
     tab = pq.read_table(aligned_pq)
@@ -101,16 +101,40 @@ def _process_shard(args: tuple[str, dict, Path, set[str], set[str], float, float
         return [], stats
 
     # Find matching audio parquet
-    audio_map: dict[str, bytes] = {}
     sample_key = f"{candidates[0][5]}__{candidates[0][6]}" if candidates[0][5] and candidates[0][6] else ""
     audio_pq = audio_idx["by_pair"].get(sample_key) or audio_idx["by_name"].get(candidates[0][6])
-    if audio_pq and os.path.exists(audio_pq):
-        atab = pq.read_table(audio_pq, columns=["chunk_id", "audio"])
-        for acid, aud in zip(atab["chunk_id"].to_pylist(), atab["audio"].to_pylist()):
-            if acid in needed_cids and aud and aud.get("bytes"):
-                audio_map[acid] = aud["bytes"]
+    if not audio_pq or not os.path.exists(audio_pq):
+        stats["drop_no_audio"] += len(candidates)
+        return [], stats
 
     entries: list[dict] = []
+    if not write_flac:
+        # Zero-disk streaming mode: read only chunk_id index, reference parquet://<path>#<row_idx>
+        ctab = pq.read_table(audio_pq, columns=["chunk_id"])
+        row_map = {acid: idx for idx, acid in enumerate(ctab["chunk_id"].to_pylist())}
+        abs_pq = os.path.abspath(audio_pq)
+        for cid, spk, dur, txt_nfc, words_nfc, _, _ in candidates:
+            ridx = row_map.get(cid)
+            if ridx is None:
+                stats["drop_no_audio"] += 1
+                continue
+            entries.append({
+                "path": f"parquet://{abs_pq}#{ridx}",
+                "duration": round(dur, 4),
+                "transcript": txt_nfc,
+                "speaker_id": spk,
+                "words": words_nfc,
+                "_pq": abs_pq,
+            })
+            stats["kept"] += 1
+        return entries, stats
+
+    audio_map: dict[str, bytes] = {}
+    atab = pq.read_table(audio_pq, columns=["chunk_id", "audio"])
+    for acid, aud in zip(atab["chunk_id"].to_pylist(), atab["audio"].to_pylist()):
+        if acid in needed_cids and aud and aud.get("bytes"):
+            audio_map[acid] = aud["bytes"]
+
     for cid, spk, dur, txt_nfc, words_nfc, _, _ in candidates:
         b = audio_map.get(cid)
         if not b:
@@ -146,11 +170,14 @@ def main() -> None:
     ap.add_argument("--valid-max-rows", type=int, default=1500, help="Max rows in valid_aligned.jsonl")
     ap.add_argument("--seed", type=int, default=42)
     ap.add_argument("--workers", type=int, default=16)
+    ap.add_argument("--write-flac", action="store_true", help="Extract FLACs to disk instead of zero-disk parquet:// URIs")
     args = ap.parse_args()
 
     out_dir = Path(args.out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
     audio_dir = out_dir / "audio"
-    audio_dir.mkdir(parents=True, exist_ok=True)
+    if args.write_flac:
+        audio_dir.mkdir(parents=True, exist_ok=True)
 
     excl_chunks = _load_set(args.exclude_chunks_file)
     excl_items = _load_set(args.exclude_item_ids_file)
@@ -162,7 +189,7 @@ def main() -> None:
     assert aligned_files, f"No aligned parquet files found in {args.aligned_roots}"
 
     tasks = [
-        (p, audio_idx, audio_dir, excl_chunks, excl_items, args.min_score, args.min_snr)
+        (p, audio_idx, audio_dir, excl_chunks, excl_items, args.min_score, args.min_snr, args.write_flac)
         for p in aligned_files
     ]
     all_entries: list[dict] = []
@@ -190,7 +217,33 @@ def main() -> None:
 
     rng.shuffle(valid_rows)
     valid_rows = valid_rows[: args.valid_max_rows]
-    rng.shuffle(train_rows)  # Mix all speakers/sources uniformly
+    if args.write_flac:
+        rng.shuffle(train_rows)  # Mix all speakers/sources uniformly
+    else:
+        # Interleave shards across speakers/sources into 12-shard windows so every
+        # 16k-row window mixes all speakers while keeping <=24 shards hot in RAM.
+        by_pq: dict[str, list[dict]] = {}
+        for r in train_rows:
+            by_pq.setdefault(r["_pq"], []).append(r)
+        by_spk_pqs: dict[str, list[str]] = {}
+        for pq_p, rows in by_pq.items():
+            rng.shuffle(rows)
+            by_spk_pqs.setdefault(rows[0]["speaker_id"], []).append(pq_p)
+        for pqs in by_spk_pqs.values():
+            rng.shuffle(pqs)
+        interleaved_pqs: list[str] = []
+        spk_keys = list(by_spk_pqs.keys())
+        while any(by_spk_pqs.values()):
+            rng.shuffle(spk_keys)
+            for sk in spk_keys:
+                if by_spk_pqs[sk]:
+                    interleaved_pqs.append(by_spk_pqs[sk].pop())
+        mixed: list[dict] = []
+        for i in range(0, len(interleaved_pqs), 12):
+            win_rows = [r for pq_p in interleaved_pqs[i : i + 12] for r in by_pq[pq_p]]
+            rng.shuffle(win_rows)
+            mixed.extend(win_rows)
+        train_rows = mixed
 
     def _write_jsonl(path: Path, rows: list[dict]) -> None:
         with path.open("w", encoding="utf-8") as f:
